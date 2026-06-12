@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="el">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ταμεία Mykonos</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #F5F5F0; font-family: -apple-system, 'Segoe UI', system-ui, sans-serif; color: #1A1A1A; }
+    input, select, button { font-family: inherit; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useMemo, useEffect } = React;
+
+    const STORES = [
+      { id: "scorpios", name: "Scorpios", emoji: "🦂", color: "#C8853A", light: "#FDF3E7" },
+      { id: "solymar",  name: "Solymar",  emoji: "🌊", color: "#2A7FAF", light: "#E7F4FD" },
+      { id: "liasti",   name: "Η Λιαστή", emoji: "☀️", color: "#C4A020", light: "#FDFAE7" },
+    ];
+
+    const CATEGORIES = {
+      scorpios: {
+        income:  ["Πωλήσεις", "Tips", "Προμήθεια Transfer", "Άλλο"],
+        expense: ["Έξοδα"],
+      },
+      solymar: {
+        income:  ["Πωλήσεις", "Parking", "Transfer", "Προμήθεια Transfer", "Άλλο"],
+        expense: ["Μισθοί", "Ενοίκιο", "Αναλώσιμα", "Προμηθευτές", "ΔΕΗ/Νερό", "Βενζίνη", "Άλλο"],
+      },
+      liasti: {
+        income:  ["Πωλήσεις", "Parking", "Transfer", "Άλλο"],
+        expense: ["Μισθοί", "Ενοίκιο", "Αναλώσιμα", "Προμηθευτές", "ΔΕΗ/Νερό", "Άλλο"],
+      },
+    };
+
+    const DEFAULT_STORE = "scorpios";
+    const LS_KEY = "tameia_mykonos_v1";
+
+    function fmt(n) {
+      return new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(n);
+    }
+    function fmtDate(iso) {
+      return new Date(iso).toLocaleDateString("el-GR");
+    }
+    function blankForm(storeId) {
+      return { type: "income", amount: "", category: CATEGORIES[storeId].income[0], description: "", date: new Date().toISOString().slice(0,10) };
+    }
+
+    function App() {
+      const [activeStore, setActiveStore]   = useState(DEFAULT_STORE);
+      const [showOverview, setShowOverview] = useState(false);
+      const [transactions, setTransactions] = useState(() => {
+        try { return JSON.parse(localStorage.getItem(LS_KEY)) || []; } catch { return []; }
+      });
+      const [showForm, setShowForm]         = useState(false);
+      const [form, setForm]                 = useState(() => blankForm(DEFAULT_STORE));
+      const [filterType, setFilterType]     = useState("all");
+      const [filterDate, setFilterDate]     = useState("");
+      const [editId, setEditId]             = useState(null);
+      const [deleteConfirm, setDeleteConfirm] = useState(null);
+
+      // Save to localStorage whenever transactions change
+      useEffect(() => {
+        localStorage.setItem(LS_KEY, JSON.stringify(transactions));
+      }, [transactions]);
+
+      const store = STORES.find(s => s.id === activeStore);
+
+      const storeTransactions = useMemo(
+        () => transactions.filter(t => t.storeId === activeStore),
+        [transactions, activeStore]
+      );
+
+      const filtered = useMemo(() => {
+        let r = filterType === "all" ? storeTransactions : storeTransactions.filter(t => t.type === filterType);
+        if (filterDate) r = r.filter(t => t.date === filterDate);
+        return r;
+      }, [storeTransactions, filterType, filterDate]);
+
+      const totals = useMemo(() => {
+        const base = filterDate ? storeTransactions.filter(t => t.date === filterDate) : storeTransactions;
+        const income  = base.filter(t => t.type === "income").reduce((s,t) => s+t.amount, 0);
+        const expense = base.filter(t => t.type === "expense").reduce((s,t) => s+t.amount, 0);
+        return { income, expense, balance: income - expense };
+      }, [storeTransactions, filterDate]);
+
+      const allTotals = useMemo(() =>
+        STORES.map(s => {
+          const st = transactions.filter(t => t.storeId === s.id);
+          const income  = st.filter(t => t.type === "income").reduce((sum,t) => sum+t.amount, 0);
+          const expense = st.filter(t => t.type === "expense").reduce((sum,t) => sum+t.amount, 0);
+          return { ...s, income, expense, balance: income - expense };
+        }), [transactions]
+      );
+
+      const grandTotal = useMemo(() => ({
+        income:  allTotals.reduce((s,t) => s+t.income, 0),
+        expense: allTotals.reduce((s,t) => s+t.expense, 0),
+        balance: allTotals.reduce((s,t) => s+t.balance, 0),
+      }), [allTotals]);
+
+      function switchStore(id) {
+        setActiveStore(id); setFilterType("all"); setFilterDate(""); setShowOverview(false);
+      }
+      function openAdd() {
+        setEditId(null); setForm(blankForm(activeStore)); setShowForm(true);
+      }
+      function openEdit(t) {
+        setEditId(t.id);
+        setForm({ type: t.type, amount: String(t.amount), category: t.category, description: t.description, date: t.date });
+        setShowForm(true);
+      }
+      function handleSave() {
+        const amt = parseFloat(String(form.amount).replace(",","."));
+        if (!amt || amt <= 0) return;
+        if (editId) {
+          setTransactions(ts => ts.map(t => t.id === editId ? { ...t, ...form, amount: amt } : t));
+        } else {
+          setTransactions(ts => [...ts, { id: Date.now(), storeId: activeStore, ...form, amount: amt }]);
+        }
+        setShowForm(false);
+      }
+      function handleDelete(id) {
+        setTransactions(ts => ts.filter(t => t.id !== id));
+        setDeleteConfirm(null);
+      }
+      function setFormType(t) {
+        setForm(f => ({ ...f, type: t, category: CATEGORIES[activeStore][t][0] }));
+      }
+
+      const formCategories = CATEGORIES[activeStore][form.type] || [];
+
+      return (
+        <div style={{ minHeight:"100vh", background:"#F5F5F0" }}>
+
+          {/* HEADER */}
+          <div style={{ background:"#1A1A1A", padding:"20px 24px 0" }}>
+            <div style={{ maxWidth:720, margin:"0 auto" }}>
+              <p style={{ color:"#888", fontSize:12, letterSpacing:2, textTransform:"uppercase" }}>Διαχείριση Ταμείων</p>
+              <h1 style={{ margin:"4px 0 20px", color:"#FFF", fontSize:24, fontWeight:700 }}>Ταμεία Mykonos</h1>
+              <div style={{ display:"flex", gap:4, flexWrap:"wrap" }}>
+                {STORES.map(s => (
+                  <button key={s.id} onClick={() => switchStore(s.id)}
+                    style={{ padding:"10px 14px", border:"none", borderRadius:"8px 8px 0 0", cursor:"pointer", fontWeight:600, fontSize:13,
+                      background: !showOverview && activeStore===s.id ? s.light : "transparent",
+                      color:      !showOverview && activeStore===s.id ? s.color : "#AAA" }}>
+                    {s.emoji} {s.name}
+                  </button>
+                ))}
+                <button onClick={() => setShowOverview(true)}
+                  style={{ padding:"10px 14px", border:"none", borderRadius:"8px 8px 0 0", cursor:"pointer", fontWeight:600, fontSize:13,
+                    background: showOverview ? "#F0EAF8" : "transparent",
+                    color:      showOverview ? "#7B3FA0" : "#AAA" }}>
+                  📊 Σύνολο
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ maxWidth:720, margin:"0 auto", padding:"24px 16px" }}>
+
+            {showOverview ? (
+              /* ── OVERVIEW ── */
+              <div>
+                <div style={{ background:"#1A1A1A", borderRadius:16, padding:"20px 24px", marginBottom:24, display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:12 }}>
+                  <p style={{ color:"#AAA", fontSize:13, fontWeight:600, textTransform:"uppercase", letterSpacing:1 }}>Γενικό Σύνολο</p>
+                  <div style={{ display:"flex", gap:24 }}>
+                    {[["ΕΣΟΔΑ", grandTotal.income, "#4ADE80"],["ΕΞΟΔΑ", grandTotal.expense, "#F87171"],["ΥΠΟΛΟΙΠΟ", grandTotal.balance, grandTotal.balance>=0?"#4ADE80":"#F87171"]].map(([l,v,c]) => (
+                      <div key={l} style={{ textAlign:"center" }}>
+                        <p style={{ fontSize:11, color:"#888" }}>{l}</p>
+                        <p style={{ margin:"2px 0 0", fontWeight:700, color:c, fontSize:l==="ΥΠΟΛΟΙΠΟ"?18:16 }}>{fmt(v)}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {allTotals.map(s => {
+                  const st = transactions.filter(t => t.storeId === s.id);
+                  const inc = {}, exp = {};
+                  st.forEach(t => { if(t.type==="income") inc[t.category]=(inc[t.category]||0)+t.amount; else exp[t.category]=(exp[t.category]||0)+t.amount; });
+                  return (
+                    <div key={s.id} style={{ background:"#FFF", borderRadius:16, marginBottom:16, overflow:"hidden", boxShadow:"0 1px 4px rgba(0,0,0,.08)" }}>
+                      <div style={{ background:s.light, padding:"14px 20px", display:"flex", justifyContent:"space-between", alignItems:"center", borderLeft:`4px solid ${s.color}` }}>
+                        <p style={{ fontWeight:700, fontSize:16, color:s.color }}>{s.emoji} {s.name}</p>
+                        <p style={{ fontWeight:800, fontSize:17, color:s.balance>=0?"#1E7B3A":"#C0392B" }}>{s.balance>=0?"+":""}{fmt(s.balance)}</p>
+                      </div>
+                      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr" }}>
+                        <div style={{ padding:"14px 18px", borderRight:"1px solid #F0F0F0" }}>
+                          <p style={{ marginBottom:10, fontSize:11, fontWeight:700, color:"#1E7B3A", textTransform:"uppercase", letterSpacing:1 }}>↑ Έσοδα · {fmt(s.income)}</p>
+                          {Object.keys(inc).length===0 ? <p style={{ fontSize:13, color:"#CCC" }}>—</p>
+                            : Object.entries(inc).map(([cat,amt]) => (
+                              <div key={cat} style={{ display:"flex", justifyContent:"space-between", marginBottom:6 }}>
+                                <span style={{ fontSize:13, color:"#555" }}>{cat}</span>
+                                <span style={{ fontSize:13, fontWeight:600, color:"#1E7B3A" }}>{fmt(amt)}</span>
+                              </div>
+                            ))}
+                        </div>
+                        <div style={{ padding:"14px 18px" }}>
+                          <p style={{ marginBottom:10, fontSize:11, fontWeight:700, color:"#C0392B", textTransform:"uppercase", letterSpacing:1 }}>↓ Έξοδα · {fmt(s.expense)}</p>
+                          {Object.keys(exp).length===0 ? <p style={{ fontSize:13, color:"#CCC" }}>—</p>
+                            : Object.entries(exp).map(([cat,amt]) => (
+                              <div key={cat} style={{ display:"flex", justifyContent:"space-between", marginBottom:6 }}>
+                                <span style={{ fontSize:13, color:"#555" }}>{cat}</span>
+                                <span style={{ fontSize:13, fontWeight:600, color:"#C0392B" }}>{fmt(amt)}</span>
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+            ) : (
+              /* ── STORE PAGE ── */
+              <>
+                {/* Summary cards */}
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:12, marginBottom:24 }}>
+                  {[["Έσοδα",totals.income,"#1E7B3A","#E8F7EE"],["Έξοδα",totals.expense,"#C0392B","#FDECEA"],
+                    ["Υπόλοιπο",totals.balance,totals.balance>=0?"#1E7B3A":"#C0392B",totals.balance>=0?"#E8F7EE":"#FDECEA"]].map(([l,v,c,bg]) => (
+                    <div key={l} style={{ background:bg, borderRadius:12, padding:"16px 14px", textAlign:"center" }}>
+                      <p style={{ fontSize:11, color:"#666", textTransform:"uppercase", letterSpacing:1, fontWeight:600 }}>{l}</p>
+                      <p style={{ margin:"6px 0 0", fontSize:18, fontWeight:700, color:c }}>{fmt(v)}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Date filter */}
+                <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:12 }}>
+                  <label style={{ fontSize:12, fontWeight:600, color:"#888", whiteSpace:"nowrap" }}>📅 Ημέρα:</label>
+                  <input type="date" value={filterDate} onChange={e => setFilterDate(e.target.value)}
+                    style={{ padding:"7px 12px", border:`1.5px solid ${filterDate?store.color:"#DDD"}`, borderRadius:10, fontSize:14, background:"#FFF", flex:1 }} />
+                  {filterDate && (
+                    <button onClick={() => setFilterDate("")}
+                      style={{ padding:"7px 12px", background:"#F0F0F0", border:"none", borderRadius:10, cursor:"pointer", fontSize:12, color:"#666", whiteSpace:"nowrap" }}>
+                      ✕ Όλες
+                    </button>
+                  )}
+                </div>
+
+                {/* Actions row */}
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16 }}>
+                  <div style={{ display:"flex", gap:6 }}>
+                    {["all","income","expense"].map(f => (
+                      <button key={f} onClick={() => setFilterType(f)}
+                        style={{ padding:"6px 14px", borderRadius:20, border:"1.5px solid", cursor:"pointer", fontSize:13, fontWeight:500,
+                          background: filterType===f ? store.color : "transparent",
+                          color:      filterType===f ? "#FFF" : store.color,
+                          borderColor: store.color }}>
+                        {f==="all"?"Όλα":f==="income"?"Έσοδα":"Έξοδα"}
+                      </button>
+                    ))}
+                  </div>
+                  <button onClick={openAdd}
+                    style={{ padding:"8px 20px", background:store.color, color:"#FFF", border:"none", borderRadius:24, fontWeight:700, cursor:"pointer", fontSize:14 }}>
+                    + Νέα Εγγραφή
+                  </button>
+                </div>
+
+                {/* List */}
+                <div style={{ background:"#FFF", borderRadius:16, overflow:"hidden", boxShadow:"0 1px 4px rgba(0,0,0,.08)" }}>
+                  {filtered.length===0 ? (
+                    <div style={{ padding:40, textAlign:"center", color:"#999" }}>
+                      <p style={{ fontSize:32 }}>📋</p>
+                      <p style={{ marginTop:8, fontSize:14 }}>Δεν υπάρχουν εγγραφές ακόμα</p>
+                    </div>
+                  ) : (
+                    [...filtered].reverse().map((t,i) => (
+                      <div key={t.id} style={{ display:"flex", alignItems:"center", padding:"14px 18px", borderBottom:i<filtered.length-1?"1px solid #F0F0F0":"none", gap:12 }}>
+                        <div style={{ width:36, height:36, borderRadius:10, display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, flexShrink:0,
+                          background:t.type==="income"?"#E8F7EE":"#FDECEA" }}>
+                          {t.type==="income"?"↑":"↓"}
+                        </div>
+                        <div style={{ flex:1, minWidth:0 }}>
+                          <p style={{ fontWeight:600, fontSize:14, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>
+                            {t.description || t.category}
+                          </p>
+                          <p style={{ marginTop:2, fontSize:12, color:"#888" }}>{t.category} · {fmtDate(t.date)}</p>
+                        </div>
+                        <span style={{ fontWeight:700, fontSize:15, color:t.type==="income"?"#1E7B3A":"#C0392B", marginRight:8 }}>
+                          {t.type==="income"?"+":"−"}{fmt(t.amount)}
+                        </span>
+                        <button onClick={() => openEdit(t)} style={{ background:"#F0F0F0", border:"none", borderRadius:8, padding:"5px 10px", cursor:"pointer", fontSize:12, color:"#555" }}>✏️</button>
+                        <button onClick={() => setDeleteConfirm(t.id)} style={{ background:"#FDECEA", border:"none", borderRadius:8, padding:"5px 10px", cursor:"pointer", fontSize:12, color:"#C0392B" }}>🗑️</button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* FORM MODAL */}
+          {showForm && (
+            <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.5)", display:"flex", alignItems:"flex-end", justifyContent:"center", zIndex:100 }}>
+              <div style={{ background:"#FFF", borderRadius:"20px 20px 0 0", padding:"28px 24px 36px", width:"100%", maxWidth:720 }}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:20 }}>
+                  <h2 style={{ fontSize:18, fontWeight:700 }}>{editId?"Επεξεργασία":"Νέα Εγγραφή"} — {store.emoji} {store.name}</h2>
+                  <button onClick={() => setShowForm(false)} style={{ background:"none", border:"none", fontSize:22, cursor:"pointer", color:"#888" }}>×</button>
+                </div>
+                <div style={{ display:"flex", gap:8, marginBottom:16 }}>
+                  {["income","expense"].map(t => (
+                    <button key={t} onClick={() => setFormType(t)}
+                      style={{ flex:1, padding:12, border:"2px solid", borderRadius:12, cursor:"pointer", fontWeight:700, fontSize:14,
+                        background:   form.type===t?(t==="income"?"#E8F7EE":"#FDECEA"):"#FFF",
+                        color:        form.type===t?(t==="income"?"#1E7B3A":"#C0392B"):"#888",
+                        borderColor:  form.type===t?(t==="income"?"#1E7B3A":"#C0392B"):"#DDD" }}>
+                      {t==="income"?"↑ Έσοδο":"↓ Έξοδο"}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:12, marginBottom:12 }}>
+                  <div>
+                    <label style={{ fontSize:12, fontWeight:600, color:"#666", display:"block", marginBottom:4 }}>ΠΟΣΟ (€)</label>
+                    <input type="number" value={form.amount} onChange={e => setForm(f=>({...f,amount:e.target.value}))}
+                      placeholder="0.00" min="0" step="0.01"
+                      style={{ width:"100%", padding:"11px 12px", border:"1.5px solid #DDD", borderRadius:10, fontSize:16, fontWeight:700 }} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize:12, fontWeight:600, color:"#666", display:"block", marginBottom:4 }}>ΗΜΕΡΟΜΗΝΙΑ</label>
+                    <input type="date" value={form.date} onChange={e => setForm(f=>({...f,date:e.target.value}))}
+                      style={{ width:"100%", padding:"11px 12px", border:"1.5px solid #DDD", borderRadius:10, fontSize:14 }} />
+                  </div>
+                </div>
+                <div style={{ marginBottom:12 }}>
+                  <label style={{ fontSize:12, fontWeight:600, color:"#666", display:"block", marginBottom:4 }}>ΚΑΤΗΓΟΡΙΑ</label>
+                  <select value={form.category} onChange={e => setForm(f=>({...f,category:e.target.value}))}
+                    style={{ width:"100%", padding:"11px 12px", border:"1.5px solid #DDD", borderRadius:10, fontSize:14, background:"#FFF" }}>
+                    {formCategories.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+                <div style={{ marginBottom:20 }}>
+                  <label style={{ fontSize:12, fontWeight:600, color:"#666", display:"block", marginBottom:4 }}>ΠΕΡΙΓΡΑΦΗ (προαιρετικό)</label>
+                  <input type="text" value={form.description} onChange={e => setForm(f=>({...f,description:e.target.value}))}
+                    placeholder="π.χ. Πληρωμή προμηθευτή"
+                    style={{ width:"100%", padding:"11px 12px", border:"1.5px solid #DDD", borderRadius:10, fontSize:14 }} />
+                </div>
+                <button onClick={handleSave}
+                  style={{ width:"100%", padding:14, background:store.color, color:"#FFF", border:"none", borderRadius:12, fontWeight:700, fontSize:16, cursor:"pointer" }}>
+                  {editId?"Αποθήκευση Αλλαγών":"Καταχώρηση"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* DELETE CONFIRM */}
+          {deleteConfirm && (
+            <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.5)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:100, padding:16 }}>
+              <div style={{ background:"#FFF", borderRadius:16, padding:28, maxWidth:320, width:"100%", textAlign:"center" }}>
+                <p style={{ fontSize:32 }}>🗑️</p>
+                <h3 style={{ margin:"12px 0 8px" }}>Διαγραφή εγγραφής;</h3>
+                <p style={{ color:"#666", fontSize:14, marginBottom:20 }}>Αυτή η ενέργεια δεν αναιρείται.</p>
+                <div style={{ display:"flex", gap:10 }}>
+                  <button onClick={() => setDeleteConfirm(null)} style={{ flex:1, padding:12, background:"#F0F0F0", border:"none", borderRadius:10, cursor:"pointer", fontWeight:600 }}>Άκυρο</button>
+                  <button onClick={() => handleDelete(deleteConfirm)} style={{ flex:1, padding:12, background:"#C0392B", color:"#FFF", border:"none", borderRadius:10, cursor:"pointer", fontWeight:600 }}>Διαγραφή</button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
