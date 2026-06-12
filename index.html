@@ -7,6 +7,32 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+    import { getFirestore, collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyCc9kRoaAcmDnk_eganNjqLx-yCtrRxvrc",
+      authDomain: "tameia-mykonoy.firebaseapp.com",
+      projectId: "tameia-mykonoy",
+      storageBucket: "tameia-mykonoy.firebasestorage.app",
+      messagingSenderId: "1094552413441",
+      appId: "1:1094552413441:web:5d34cb6022adab3de5a700",
+      measurementId: "G-11PB9EKVVD"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+    window.__db = db;
+    window.__fbReady = true;
+    window.__collection = collection;
+    window.__onSnapshot = onSnapshot;
+    window.__addDoc = addDoc;
+    window.__updateDoc = updateDoc;
+    window.__deleteDoc = deleteDoc;
+    window.__doc = doc;
+    window.dispatchEvent(new Event("fb-ready"));
+  </script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { background: #F5F5F0; font-family: -apple-system, 'Segoe UI', system-ui, sans-serif; color: #1A1A1A; }
@@ -16,7 +42,7 @@
 <body>
   <div id="root"></div>
   <script type="text/babel">
-    const { useState, useMemo, useEffect } = React;
+    const { useState, useMemo, useEffect, useRef } = React;
 
     const STORES = [
       { id: "scorpios", name: "Scorpios", emoji: "🦂", color: "#C8853A", light: "#FDF3E7" },
@@ -40,7 +66,6 @@
     };
 
     const DEFAULT_STORE = "scorpios";
-    const LS_KEY = "tameia_mykonos_v1";
 
     function fmt(n) {
       return new Intl.NumberFormat("el-GR", { style: "currency", currency: "EUR" }).format(n);
@@ -55,20 +80,29 @@
     function App() {
       const [activeStore, setActiveStore]   = useState(DEFAULT_STORE);
       const [showOverview, setShowOverview] = useState(false);
-      const [transactions, setTransactions] = useState(() => {
-        try { return JSON.parse(localStorage.getItem(LS_KEY)) || []; } catch { return []; }
-      });
+      const [transactions, setTransactions] = useState([]);
+      const [fbReady, setFbReady]           = useState(!!window.__fbReady);
+      const [syncing, setSyncing]           = useState(false);
       const [showForm, setShowForm]         = useState(false);
       const [form, setForm]                 = useState(() => blankForm(DEFAULT_STORE));
       const [filterType, setFilterType]     = useState("all");
       const [filterDate, setFilterDate]     = useState("");
       const [editId, setEditId]             = useState(null);
       const [deleteConfirm, setDeleteConfirm] = useState(null);
+      const unsubRef = useRef(null);
 
-      // Save to localStorage whenever transactions change
       useEffect(() => {
-        localStorage.setItem(LS_KEY, JSON.stringify(transactions));
-      }, [transactions]);
+        if (window.__fbReady) { setupListener(); return; }
+        window.addEventListener("fb-ready", () => { setFbReady(true); setupListener(); }, { once: true });
+      }, []);
+
+      function setupListener() {
+        const col = window.__collection(window.__db, "transactions");
+        unsubRef.current = window.__onSnapshot(col, snap => {
+          const data = snap.docs.map(d => ({ ...d.data(), id: d.id }));
+          setTransactions(data);
+        });
+      }
 
       const store = STORES.find(s => s.id === activeStore);
 
@@ -108,28 +142,41 @@
       function switchStore(id) {
         setActiveStore(id); setFilterType("all"); setFilterDate(""); setShowOverview(false);
       }
+
       function openAdd() {
         setEditId(null); setForm(blankForm(activeStore)); setShowForm(true);
       }
+
       function openEdit(t) {
         setEditId(t.id);
         setForm({ type: t.type, amount: String(t.amount), category: t.category, description: t.description, date: t.date });
         setShowForm(true);
       }
-      function handleSave() {
+
+      async function handleSave() {
         const amt = parseFloat(String(form.amount).replace(",","."));
         if (!amt || amt <= 0) return;
-        if (editId) {
-          setTransactions(ts => ts.map(t => t.id === editId ? { ...t, ...form, amount: amt } : t));
-        } else {
-          setTransactions(ts => [...ts, { id: Date.now(), storeId: activeStore, ...form, amount: amt }]);
-        }
+        setSyncing(true);
+        try {
+          if (editId) {
+            await window.__updateDoc(window.__doc(window.__db, "transactions", editId), { ...form, amount: amt });
+          } else {
+            await window.__addDoc(window.__collection(window.__db, "transactions"), { storeId: activeStore, ...form, amount: amt, createdAt: Date.now() });
+          }
+        } catch(e) { alert("Σφάλμα αποθήκευσης: " + e.message); }
+        setSyncing(false);
         setShowForm(false);
       }
-      function handleDelete(id) {
-        setTransactions(ts => ts.filter(t => t.id !== id));
+
+      async function handleDelete(id) {
+        setSyncing(true);
+        try {
+          await window.__deleteDoc(window.__doc(window.__db, "transactions", id));
+        } catch(e) { alert("Σφάλμα διαγραφής: " + e.message); }
+        setSyncing(false);
         setDeleteConfirm(null);
       }
+
       function setFormType(t) {
         setForm(f => ({ ...f, type: t, category: CATEGORIES[activeStore][t][0] }));
       }
@@ -142,8 +189,13 @@
           {/* HEADER */}
           <div style={{ background:"#1A1A1A", padding:"20px 24px 0" }}>
             <div style={{ maxWidth:720, margin:"0 auto" }}>
-              <p style={{ color:"#888", fontSize:12, letterSpacing:2, textTransform:"uppercase" }}>Διαχείριση Ταμείων</p>
-              <h1 style={{ margin:"4px 0 20px", color:"#FFF", fontSize:24, fontWeight:700 }}>Ταμεία Mykonos</h1>
+              <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:4 }}>
+                <p style={{ color:"#888", fontSize:12, letterSpacing:2, textTransform:"uppercase" }}>Διαχείριση Ταμείων</p>
+                <span style={{ fontSize:11, color: fbReady ? "#4ADE80" : "#F87171" }}>
+                  {fbReady ? (syncing ? "⏳ Αποθήκευση..." : "☁️ Συνδεδεμένο") : "⏳ Σύνδεση..."}
+                </span>
+              </div>
+              <h1 style={{ margin:"0 0 20px", color:"#FFF", fontSize:24, fontWeight:700 }}>Ταμεία Mykonos</h1>
               <div style={{ display:"flex", gap:4, flexWrap:"wrap" }}>
                 {STORES.map(s => (
                   <button key={s.id} onClick={() => switchStore(s.id)}
@@ -166,7 +218,6 @@
           <div style={{ maxWidth:720, margin:"0 auto", padding:"24px 16px" }}>
 
             {showOverview ? (
-              /* ── OVERVIEW ── */
               <div>
                 <div style={{ background:"#1A1A1A", borderRadius:16, padding:"20px 24px", marginBottom:24, display:"flex", justifyContent:"space-between", alignItems:"center", flexWrap:"wrap", gap:12 }}>
                   <p style={{ color:"#AAA", fontSize:13, fontWeight:600, textTransform:"uppercase", letterSpacing:1 }}>Γενικό Σύνολο</p>
@@ -179,7 +230,6 @@
                     ))}
                   </div>
                 </div>
-
                 {allTotals.map(s => {
                   const st = transactions.filter(t => t.storeId === s.id);
                   const inc = {}, exp = {};
@@ -216,11 +266,8 @@
                   );
                 })}
               </div>
-
             ) : (
-              /* ── STORE PAGE ── */
               <>
-                {/* Summary cards */}
                 <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:12, marginBottom:24 }}>
                   {[["Έσοδα",totals.income,"#1E7B3A","#E8F7EE"],["Έξοδα",totals.expense,"#C0392B","#FDECEA"],
                     ["Υπόλοιπο",totals.balance,totals.balance>=0?"#1E7B3A":"#C0392B",totals.balance>=0?"#E8F7EE":"#FDECEA"]].map(([l,v,c,bg]) => (
@@ -231,7 +278,6 @@
                   ))}
                 </div>
 
-                {/* Date filter */}
                 <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:12 }}>
                   <label style={{ fontSize:12, fontWeight:600, color:"#888", whiteSpace:"nowrap" }}>📅 Ημέρα:</label>
                   <input type="date" value={filterDate} onChange={e => setFilterDate(e.target.value)}
@@ -244,7 +290,6 @@
                   )}
                 </div>
 
-                {/* Actions row */}
                 <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:16 }}>
                   <div style={{ display:"flex", gap:6 }}>
                     {["all","income","expense"].map(f => (
@@ -263,7 +308,6 @@
                   </button>
                 </div>
 
-                {/* List */}
                 <div style={{ background:"#FFF", borderRadius:16, overflow:"hidden", boxShadow:"0 1px 4px rgba(0,0,0,.08)" }}>
                   {filtered.length===0 ? (
                     <div style={{ padding:40, textAlign:"center", color:"#999" }}>
@@ -271,7 +315,7 @@
                       <p style={{ marginTop:8, fontSize:14 }}>Δεν υπάρχουν εγγραφές ακόμα</p>
                     </div>
                   ) : (
-                    [...filtered].reverse().map((t,i) => (
+                    [...filtered].sort((a,b) => b.date.localeCompare(a.date)).map((t,i) => (
                       <div key={t.id} style={{ display:"flex", alignItems:"center", padding:"14px 18px", borderBottom:i<filtered.length-1?"1px solid #F0F0F0":"none", gap:12 }}>
                         <div style={{ width:36, height:36, borderRadius:10, display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, flexShrink:0,
                           background:t.type==="income"?"#E8F7EE":"#FDECEA" }}>
@@ -296,7 +340,6 @@
             )}
           </div>
 
-          {/* FORM MODAL */}
           {showForm && (
             <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.5)", display:"flex", alignItems:"flex-end", justifyContent:"center", zIndex:100 }}>
               <div style={{ background:"#FFF", borderRadius:"20px 20px 0 0", padding:"28px 24px 36px", width:"100%", maxWidth:720 }}>
@@ -341,15 +384,14 @@
                     placeholder="π.χ. Πληρωμή προμηθευτή"
                     style={{ width:"100%", padding:"11px 12px", border:"1.5px solid #DDD", borderRadius:10, fontSize:14 }} />
                 </div>
-                <button onClick={handleSave}
-                  style={{ width:"100%", padding:14, background:store.color, color:"#FFF", border:"none", borderRadius:12, fontWeight:700, fontSize:16, cursor:"pointer" }}>
-                  {editId?"Αποθήκευση Αλλαγών":"Καταχώρηση"}
+                <button onClick={handleSave} disabled={syncing}
+                  style={{ width:"100%", padding:14, background:store.color, color:"#FFF", border:"none", borderRadius:12, fontWeight:700, fontSize:16, cursor:"pointer", opacity:syncing?0.7:1 }}>
+                  {syncing ? "⏳ Αποθήκευση..." : editId?"Αποθήκευση Αλλαγών":"Καταχώρηση"}
                 </button>
               </div>
             </div>
           )}
 
-          {/* DELETE CONFIRM */}
           {deleteConfirm && (
             <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,.5)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:100, padding:16 }}>
               <div style={{ background:"#FFF", borderRadius:16, padding:28, maxWidth:320, width:"100%", textAlign:"center" }}>
